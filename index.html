@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>DenialDesk — Dental EOB Denial Decoder</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<a href="#nanotest" class="skip">Skip to the Nano test panel</a>
+<header>
+<h1>DenialDesk</h1>
+<p><b>Dental EOB denial decoder for a solo / 2-dentist practice.</b> Screenshot an EOB, crop to the denial line, let Gemini Nano transcribe it on-device, then code — not the model — decides what to do next.</p>
+<p class="small">Built for #BuildHybridAI 2026 — Firebase AI Logic (Gemini Nano on-device, cloud Gemini fallback) + AppCheck. All demo EOBs are synthetic. No real PHI. This app is <b>not HIPAA-compliant by claim</b> — it is a hackathon demo; do not upload real patient EOBs to a hosted demo.</p>
+<div class="card" id="phiCard">
+  <span id="phiBadge" class="badge neutral">PHI status: not yet run</span>
+  <span id="sourceBadge" class="badge neutral">Inference: —</span>
+  <span class="small">Latency: <b id="latency">—</b></span>
+  <p class="small" id="phiNote">Run a triage to see where the image was processed. “PHI never leaves this browser for triage” is shown <b>only</b> when the run was ON_DEVICE.</p>
+</div>
+<div class="warn"><b>Nano accuracy on dense EOBs is still unproven.</b> No EOB-specific Nano test existed before this build. Use the <a href="#nanotest">Nano test panel</a> in-app to score Nano against known ground truth before trusting it. If Nano fails, the app still works via cloud fallback + deterministic checks + human verification — it never silently trusts Nano digits.</div>
+</header>
+
+<main>
+<nav id="stepper" aria-label="Progress">
+<a href="#step1"><span data-step="1" class="active">1 Pick EOB</span></a> › <a href="#step2"><span data-step="2">2 Crop</span></a> › <a href="#step3"><span data-step="3">3 Triage</span></a> › <a href="#step4"><span data-step="4">4 Amounts</span></a> › <a href="#step5"><span data-step="5">5 Verify</span></a> › <a href="#step6"><span data-step="6">6 Appeal</span></a>
+</nav>
+<section class="card" id="step1">
+<h2><span class="stepnum">1</span> Pick an EOB — JPEG / PNG only, never PDF</h2>
+<p class="small">PDFs are not accepted on-device by Nano. Upload a screenshot / photo from the payer portal, or use a seeded synthetic demo EOB.</p>
+<p class="small"><b>Start with Demo A</b> — it is the authorization case: check first, do not appeal yet. Demo labels hide the payer / code / amount so the triage is not spoiled (ground truth is in the test panel only).</p>
+<button data-eob="eob-2" class="eob-btn">Demo A — authorization case</button>
+<button data-eob="eob-1" class="eob-btn">Demo B — non-covered case</button>
+<button data-eob="eob-3" class="eob-btn">Demo C — frequency case</button>
+<p class="small" id="caseChips" aria-label="Case queue — status per EOB"></p>
+<label>Or upload your own: <input type="file" id="upload" accept="image/png,image/jpeg"></label>
+<p id="uploadError" role="alert" tabindex="-1" class="small danger"></p>
+<p id="selectedLabel">No EOB selected yet.</p>
+<div class="cropbox hidden" id="cropBox"><img id="preview" alt="EOB preview — drag the blue band to the pink denial line"><div class="cropband" id="cropBand" title="Drag this band up/down to the denial line — or focus it and use Arrow keys" tabindex="0" role="slider" aria-label="Crop band position" aria-valuemin="0" aria-valuemax="80" aria-valuenow="34" aria-valuetext="Crop top 34%"></div></div>
+<p class="small">What Nano will see (cropped line — click to zoom, or use the button): <button id="cropZoomBtn" type="button">Zoom cropped preview</button></p>
+<div class="previewwrap"><canvas id="cropPreview" class="hidden" style="max-width:100%;border:1px solid #999;border-radius:8px"></canvas></div>
+</section>
+
+<section class="card" id="step2">
+<h2><span class="stepnum">2</span> Crop to the denial row</h2>
+<p>Move the band to the pink/red denial line. Nano transcribes <b>only</b> this cropped line — never the whole dense EOB.</p>
+<label>Crop top (% of image height): <span id="topVal">34</span>% <input type="range" id="cropTop" min="0" max="80" value="34" aria-label="Crop band top, percent of image height"></label>
+<label>Crop height (%): <span id="heightVal">12</span>% <input type="range" id="cropHeight" min="5" max="40" value="12" aria-label="Crop band height, percent of image height"></label>
+<label><input type="checkbox" id="cropToggle" checked> Use cropped line (recommended)</label>
+<p class="small">Default band 34–46% matches the seeded demo EOBs. Adjust it for your own screenshots and check the preview before triaging. The band is measured in lines of the EOB: move it until it covers the pink/red denial line and nothing else — the preview below the band shows exactly what Nano will see.</p>
+<p><button id="resetCropBtn" type="button">Reset crop to default (34% / 12%)</button> <a href="#step3" class="btnlink">Next: triage the cropped line →</a></p>
+</section>
+
+<section class="card" id="step3">
+<h2><span class="stepnum">3</span> Triage — Nano transcribes, code decides</h2>
+<p class="small">“Triage” calls <code>initializeDeviceModel()</code> on your click, then <code>generateContent()</code> with <code>PREFER_ON_DEVICE</code>. If Nano is unavailable, the app falls back to the cloud model and says so honestly — it does not pretend the run was on-device.</p>
+<p class="small">If the EOB shows a Paid amount other than $0, set it here <b>before</b> Triage — otherwise the amount check will falsely fail.</p>
+<label>Paid amount ($) — enter from the EOB if shown, default 0: <input type="number" id="paidInput" value="0" step="0.01" min="0"></label>
+<p id="preflight" class="small">Nano preflight: checking…</p>
+<p id="appcheckStatus" class="small"></p>
+<button id="triageBtn" class="primary" disabled title="Pick an EOB first">Read this denial line</button>
+<progress id="triageProgress" max="100" value="0" class="hidden" aria-label="Nano model download progress"></progress>
+<p id="triageProgressText" class="small" aria-live="polite"></p>
+<p id="toast" aria-live="polite" class="small"></p>
+<p class="small" id="triageHint">Pick an EOB above to unlock Triage.</p>
+<button id="clearBtn">Clear</button>
+<p id="status" aria-live="polite">Status: idle</p>
+<details><summary class="small">Show raw JSON (transcription + deterministic decision) — for debugging, not the verdict</summary>
+<div class="grid">
+<div><h3>Nano / cloud JSON (transcription only)</h3><pre id="rawOut">—</pre></div>
+<div><h3>Deterministic decision (code, not the LLM)</h3><pre id="decisionOut">—</pre></div>
+</div>
+</details>
+<p><button id="copyDecisionBtn">Copy decision</button> <button id="downloadDecisionBtn">Download decision (JSON, for your records)</button></p>
+<h3>Per-field table — verify every digit</h3>
+<div class="tablewrap"><table id="fieldTable"><thead><tr><th>Field</th><th>Transcribed</th><th>Editable (correct it here)</th></tr></thead><tbody><tr><td colspan="3">No result yet.</td></tr></tbody></table>
+</div>
+<p class="small">Tooth RARC is <b>N37</b>. <b>N4 is NOT tooth</b> — N4 means “prior carrier EOB missing”. If Nano returns N4 for tooth, that is flagged below.</p>
+</section>
+
+<div class="card ok" id="verdictCard" aria-live="assertive"><strong>No verdict yet.</strong> Triage an EOB and the plain-English decision appears here — what to do next, in one line.</div>
+<div id="deadlineBox"></div>
+
+<section class="card" id="step4">
+<h2><span class="stepnum">4</span> Amount check — arithmetic in code</h2>
+<p>Real EOB identity, checked in code: <b>Billed = Allowed + Denied + contractual adjustment</b> (adjustment ≥ 0), and <b>Paid ≤ Allowed</b>. <b>Denied is not automatically patient responsibility</b> — the group code (CO vs PR) decides who owes it: CO is a contractual obligation, PR is patient responsibility. The Paid amount is entered in Step 3, before Triage. (The old identity, billed − allowed − paid = denied, is wrong whenever paid &gt; 0 — e.g. billed 370, allowed 185, paid 185, denied 185.)</p>
+<p id="amountCheck" aria-live="polite">No amounts yet.</p>
+<label id="prMixedWrap" class="hidden"><input type="checkbox" id="prMixedOverride"> <span id="prMixedText"></span></label>
+<p>Recoverable / resubmittable $ in this session (sum of the recoverable amount where the deterministic decision says resubmittable — the denied amount, or for CO-45 the rate − allowed shortfall — <b>at risk, not recovered</b>): <span class="kpi" id="atRisk">$0.00</span></p>
+<p class="small">Verified context only: dental denials run 8–12% on average (Zentist), and the top denials are non-covered (35.24%) and benefit-max (16.82%) — most of those are <b>not</b> appealable. This counter counts only the resubmittable slice.</p>
+</section>
+
+<section class="card" id="step5">
+<h2><span class="stepnum">5</span> Human verification — required before any appeal</h2>
+<p>Check each field against the EOB screenshot, correct any digit in the table above, then confirm:</p>
+<label><input type="checkbox" id="verifyAmounts"> I checked billed / allowed / denied digit-by-digit against the screenshot</label>
+<label><input type="checkbox" id="verifyCodes"> I checked the CARC, group code (CO vs PR), CDT and tooth</label>
+<label><input type="checkbox" id="verifyDeadline"> I checked the deadline in the payer portal (the table below is a starting point only — appeal windows vary by payer, plan and state)</label>
+<label id="consentWrap" class="hidden"><input type="checkbox" id="consentCheck"> Patient was informed / signed a financial agreement BEFORE treatment (consent on file). The verdict refuses to say "bill the patient" until this is confirmed — a general intake form alone often does not make a PR balance billable. (Shown only for PR-96 / PR-119 — deductible, coinsurance and copay need no signed agreement.)</label>
+<label id="verifyExtraWrap" class="hidden"><input type="checkbox" id="verifyExtra"> <span id="verifyExtraText"></span></label>
+<button id="verifyBtn" disabled title="Verify the denial in the steps above first" aria-describedby="verifyGateNote">Verify &amp; lock this denial</button>
+<p id="verifyGateNote" class="small" aria-live="polite">Verify unlocks after a triage with reconciling amounts.</p>
+<p id="verifyStatus">Not verified yet. The appeal draft stays locked until you verify.</p>
+</section>
+
+<section class="card" id="step6">
+<h2><span class="stepnum">6</span> Appeal draft — cloud Gemini, verifier / drafter only</h2>
+<p class="small">Cloud Gemini (gemini-4-hydrogen) drafts a carrier-specific appeal letter only after verification, and only when the deterministic decision says the denial is resubmittable or needs medical-necessity evidence — and only for cases that need an appeal, not for corrected claims. It does not decide the category — code already did that.</p>
+<button id="appealBtn" disabled title="Verify the denial in Step 5 first">Draft appeal letter (cloud)</button>
+<button id="copyAppealBtn">Copy appeal letter</button>
+<label>Appeal letter — edit before sending; do not send without checking the payer portal:</label>
+<textarea id="appealOut" placeholder="Appeal draft will appear here after verification."></textarea>
+<div id="appealEval" class="card hidden">
+<h3>Appeal-letter eval — 5-point human rubric</h3>
+<p class="small">Score the draft above before sending it. Saved with the draft text, rater and timestamp; stored locally only.</p>
+<label><input type="checkbox" class="appealRubric" data-rubric="facts"> 1. Facts correct (payer, CARC, CDT, tooth, amounts, claim no. / DOS as given)</label>
+<label><input type="checkbox" class="appealRubric" data-rubric="no-invention"> 2. No invented facts, diagnosis, policy/auth number, or deadline</label>
+<label><input type="checkbox" class="appealRubric" data-rubric="vehicle"> 3. Correct vehicle + deadline handling (appeal vs corrected claim vs write-off)</label>
+<label><input type="checkbox" class="appealRubric" data-rubric="enclosures"> 4. Enclosures checklist present and correct</label>
+<label><input type="checkbox" class="appealRubric" data-rubric="ready"> 5. Ready to send once placeholders are filled — no other edits needed</label>
+<p><button id="saveAppealEvalBtn" type="button">Save appeal eval</button> <span id="appealEvalStatus" class="small"></span></p>
+<div class="tablewrap"><table><thead><tr><th>EOB</th><th>Rubric /5</th><th>When</th></tr></thead><tbody id="appealEvalBody"><tr><td colspan="3">No appeal evals saved yet.</td></tr></tbody></table></div>
+</div>
+<p class="warn small"><b>Cloud warning:</b> the appeal draft goes to the cloud model — it is NOT on-device. Do not paste real patient names, addresses or member IDs into it; the seeded demos contain no real PHI.</p>
+<p class="small">If the decision is “do not appeal / bill patient”, the draft button stays off and the app says why.</p>
+</section>
+
+<section class="card" id="nanotest">
+<h2>Nano test — Day 0, visible in-app</h2>
+<p>Score Nano against known ground truth for the 3 seeded EOBs. This is the test that was supposed to run before building; it was not run live before this build, so treat its result as <b>unproven until you run it in your own Chrome</b>.</p>
+<p><b>What passing means (seeded — a smoke test only):</b></p>
+<ul class="small">
+<li>Nano reads at least 9 out of 10 fields right across the 3 demos (≥90% of the 30 scored fields).</li>
+<li>It never gets a money amount, tooth, procedure code, denial code, payer, or date silently wrong — a wrong number that <i>looks</i> right fails the whole test at once.</li>
+<li>At least 2 of the 3 runs happen on this computer, not in the cloud.</li>
+<li>Each demo scores at least 83% on its own, and the decision (appeal, corrected claim, write off) is right on all 3.</li>
+<li>Only the first run of each demo counts. Re-running a demo can't erase a bad first score — except a frozen infrastructure failure (Nano wouldn't start), which can be retried.</li>
+</ul>
+<p class="small"><b>The product GO is decided by the held-out set below, not by this panel.</b> 12 fields are scored per EOB (payer, CARC, group, RARC set, CDT, tooth, billed, allowed, denied, date of service, units, Patient Resp.). Fields with no expected value are left out of the score, never counted as free points. On-device and cloud runs are scored separately.</p>
+<div class="tablewrap"><table><thead><tr><th>Run</th><th>Source</th><th>Latency</th><th>Score</th><th>Wrong fields</th><th>Result</th></tr></thead><tbody id="testLogBody"><tr><td colspan="6">No test runs yet in this session. Triage a seeded demo EOB to score it here.</td></tr></tbody></table>
+</table></div>
+<p id="testSummary">Total (seeded EOBs): — /30 scored</p>
+<p><button id="runAllBtn">Run all 3 demos (triage + score, up to ~9 min)</button> <button id="stopRunAllBtn" type="button">Stop</button> <button id="exportTestBtn">Export test results (JSON)</button> <button id="resetTestBtn">Reset Nano test</button></p>
+<p id="runAllProgress" class="small" aria-live="polite"></p>
+<p class="small"><b>“Silent wrong” means a wrong answer that looks right.</b> $1,280 read as $99, tooth 14 read as 15, a crown code read as a cleaning code — the numbers look fine, so nothing flags them. A blank field is different: it is visibly missing and can be retried. One silent wrong on a money, CDT, tooth, CARC, group, payer, or date field fails the test. RARC and units allow at most 1 silent wrong in total.</p>
+<h3>How to run the test in your own Chrome</h3>
+<ol class="small">
+<li>Chrome Desktop 139+, enable <code>chrome://flags/#prompt-api-for-gemini-nano-multimodal-input</code>, relaunch.</li>
+<li>Serve this folder: <code>python3 -m http.server 8001 --bind 127.0.0.1</code>, open <code>http://localhost:8001/</code></li>
+<li>Triage Demo A, B and C in order, with the crop on — or click “Run all 3 demos” below. Record the score table above.</li>
+</ol>
+<p class="small">Full test harness, score sheet and ground truth: <code>~/workspace/denialdesk-test/</code> (test-harness.html, ground-truth.json, README.md).</p>
+</section>
+
+<section class="card" id="heldout">
+<h2>Held-out Nano test — 10 unseen EOBs</h2>
+<p>The seeded test above is a smoke test: the crop defaults, the prompt, and the GO bar were all tuned against those same 3 images. This panel is the real test. 10 new synthetic EOBs (different template — a Units column — new payers, new CARCs, non-zero allowed, PR cases, a multi-RARC line, units &gt; 1, a partial payment). Buttons hide the payer / code / amount so the triage is not spoiled.</p>
+<p><b>Sealed truth:</b> the held-out ground truth lives <b>outside this served folder</b> at <code>~/workspace/denialdesk-test/heldout/ground-truth-heldout.json</code> — it is never served, never fetched, never stored, and never exported. To score held-out runs, load that file here with the file picker — the app verifies its SHA-256 before accepting it, and it stays in this browser's memory only:</p>
+<p><label>Load held-out truth file: <input type="file" id="heldoutTruthFile" accept=".json,application/json"></label></p>
+<p id="heldoutTruthStatus" class="small">Held-out truth not loaded — triage works without it, but runs cannot be scored until it is loaded.</p>
+<p>
+<button data-eob="h-1" data-heldout="1" class="eob-btn">Held-out 1</button>
+<button data-eob="h-2" data-heldout="1" class="eob-btn">Held-out 2</button>
+<button data-eob="h-3" data-heldout="1" class="eob-btn">Held-out 3</button>
+<button data-eob="h-4" data-heldout="1" class="eob-btn">Held-out 4</button>
+<button data-eob="h-5" data-heldout="1" class="eob-btn">Held-out 5</button>
+<button data-eob="h-6" data-heldout="1" class="eob-btn">Held-out 6</button>
+<button data-eob="h-7" data-heldout="1" class="eob-btn">Held-out 7</button>
+<button data-eob="h-8" data-heldout="1" class="eob-btn">Held-out 8</button>
+<button data-eob="h-9" data-heldout="1" class="eob-btn">Held-out 9</button>
+<button data-eob="h-10" data-heldout="1" class="eob-btn">Held-out 10</button>
+</p>
+<p><b>Held-out GO — what passing means:</b> at least 9 out of 10 fields right overall (≥90% of 110), <b>every run on this computer (100% ON_DEVICE — no cloud runs count)</b>, at least 83% on each EOB, the decision right on all 10, zero silent wrong on money / CDT / tooth / code fields, at most 1 money field wrong in total, and each on-device run under 60 seconds. First run per EOB counts (a frozen infrastructure failure can be retried).</p>
+<div class="tablewrap"><table><thead><tr><th>Run</th><th>Source</th><th>Latency</th><th>Score</th><th>Wrong fields</th><th>Result</th></tr></thead><tbody id="heldoutLogBody"><tr><td colspan="6">No held-out runs yet. Load the truth file, then triage a held-out EOB — or click “Run all 10 held-out”.</td></tr></tbody></table></div>
+<p id="heldoutSummary">Total (held-out): —</p>
+<p><button id="runHeldoutBtn">Run all 10 held-out</button> <button id="stopHeldoutBtn" type="button">Stop</button> <button id="exportHeldoutBtn">Export held-out results (JSON, no truth)</button> <button id="resetHeldoutBtn">Reset held-out test</button></p>
+<p id="heldoutProgress" class="small" aria-live="polite"></p>
+<p><button id="runRepeatsBtn">Run held-out k=3 repeats (30 runs, up to ~90 min)</button> <button id="stopRepeatsBtn" type="button">Stop</button> <span class="small">Runs each held-out EOB 3 times in a row and reports agreement (3/3, 2/3) and worst case. The graded score stays the FIRST attempt — repeats measure variance, they never replace it.</span></p>
+<div class="tablewrap"><table><thead><tr><th>EOB</th><th>Attempts (correct/total)</th><th>Agreement</th><th>Worst case</th></tr></thead><tbody id="repeatsBody"><tr><td colspan="4">No repeats run yet.</td></tr></tbody></table></div>
+<p id="repeatsSummary" class="small"></p>
+<h3>Cloud baseline + no-crop ablation</h3>
+<p class="small">The cloud baseline answers "is Nano actually better than just sending the same crop to the cloud model?" — the same prompt, same crop, cloud-only model, scored the same way. It is reported separately and never counts toward the held-out GO. The no-crop ablation answers "does the crop matter?" — the full EOB image, no crop band, same model.</p>
+<p><button id="baselineBtn">Run cloud baseline (all 10 held-out)</button> <button id="stopBaselineBtn" type="button">Stop</button> <button id="ablationBtn">Run no-crop ablation (all 10 held-out)</button> <button id="stopAblationBtn" type="button">Stop</button></p>
+<p id="baselineOut" class="small" aria-live="polite"></p>
+<div class="tablewrap"><table><thead><tr><th>Run</th><th>Source</th><th>Latency</th><th>Score</th><th>Wrong fields</th></tr></thead><tbody id="baselineLogBody"><tr><td colspan="5">No baseline runs yet.</td></tr></tbody></table></div>
+<p id="ablationOut" class="small" aria-live="polite"></p>
+<div class="tablewrap"><table><thead><tr><th>Run</th><th>Source</th><th>Latency</th><th>Score</th><th>Wrong fields</th></tr></thead><tbody id="ablationLogBody"><tr><td colspan="5">No ablation runs yet.</td></tr></tbody></table></div>
+<p class="small">Held-out coverage: 10 EOBs, 8 payers, 10 CARCs — including benefit-max, bundling, COB, duplicate, underpayment, eligibility, and a multi-RARC line. The individual CARCs, amounts and RARCs are deliberately NOT listed here: this panel is blind, and listing them would spoil it. Baseline and ablation results appear above once run; the appeal-letter eval is in Step 6.</p>
+</section>
+
+
+<section class="card">
+<h2>What this app does not do</h2>
+<ul>
+<li>It does not claim HIPAA compliance.</li>
+<li>It does not claim a recovery rate, and it does not use the medical 65% “never resubmitted” figure or a $4,000–$8,000 recovered figure — those were not verified for dental.</li>
+<li>It does not invent a deadline from a CARC alone. Deadline comes only from the hand-built payer table below, and must be verified in the payer portal.</li>
+<li>It does not accept PDFs, audio, multi-turn chat, or whole-EOB transcription. Nano on web is single-turn, text / JPEG / PNG only.</li>
+</ul>
+</section>
+</main>
+<footer class="small">
+<p>DenialDesk — #BuildHybridAI 2026. Firebase project: denialdesk-test. Cloud model: gemini-4-hydrogen. Source: local build, MIT licence (see README for the submission checklist) — no public repo yet; the repo is created at submission time. Demo data only — synthetic EOBs, no real PHI. No Firebase/Chrome internals are shown in the workflow above — the technical details are in the README.</p>
+</footer>
+<script>
+// AppCheck debug provider — docs form, localhost only, set BEFORE the module
+// loads firebase-app-check. On any other host the debug provider is NOT enabled,
+// so the hosted demo needs a real attestation provider (reCAPTCHA) configured
+// in the Firebase console before a judge can run it.
+if (location.hostname === "localhost" || location.hostname === "127.0.0.1") {
+  self.FIREBASE_APPCHECK_DEBUG_TOKEN = true;
+}
+</script>
+<script type="importmap">
+{
+  "imports": {
+    "@firebase/app": "./src/vendor/@firebase/app/index.esm.js",
+    "@firebase/app-check": "./src/vendor/@firebase/app-check/index.esm.js",
+    "@firebase/ai": "./src/vendor/@firebase/ai/index.esm.js",
+    "@firebase/component": "./src/vendor/@firebase/component/index.esm.js",
+    "@firebase/logger": "./src/vendor/@firebase/logger/index.esm.js",
+    "@firebase/util": "./src/vendor/@firebase/util/index.esm.js",
+    "idb": "./src/vendor/idb/index.js"
+  }
+}
+</script>
+<script type="module" src="src/app.js"></script>
+</body>
+</html>

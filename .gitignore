@@ -1,0 +1,11 @@
+.DS_Store
+Thumbs.db
+*.log
+node_modules/
+.firebase/
+.firebaserc
+local-notes.md
+# Sealed held-out truth — never ship in the public repo (Round 4 fix).
+# firebase.json already ignores heldout/** for Hosting; this stops git
+# from publishing heldout/ground-truth-heldout.json and make_heldout.py.
+heldout/
